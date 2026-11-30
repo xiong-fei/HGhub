@@ -46,6 +46,8 @@ export type Detail = {
   is_finished: boolean;
   is_original: number;
   video_type?: number;
+  tracking?: { drama_type_name?: string };
+  tracking_video?: { video_type_name?: string };
   duration?: number;
   created_at?: string;
 };

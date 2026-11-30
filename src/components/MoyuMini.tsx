@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import { api, cover, fmtTime } from "../api";
 import { ISearch } from "../icons";
-import type { Detail, RankItem, VideoCard } from "../types";
+import type { Detail, Post, RankItem, VideoCard } from "../types";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
 
 const COLLAPSED = { w: 160, h: 16 };
@@ -16,7 +16,7 @@ const FEED_IDS_KEY = "hghub_moyu_feed_ids";
 
 type Current = { id: number; ep: number };
 type Size = { w: number; h: number };
-type RecommendTab = "recommend" | "hot" | "similar";
+type RecommendTab = "recommend" | "hot" | "similar" | "latest";
 type RecommendItem = {
   id: number;
   title: string;
@@ -32,8 +32,22 @@ type RecommendItem = {
 const RECOMMEND_TABS: { key: RecommendTab; label: string }[] = [
   { key: "recommend", label: "精选" },
   { key: "hot", label: "热门" },
+  { key: "latest", label: "最新" },
   { key: "similar", label: "同类" },
 ];
+const SEARCH_TAGS = ["都市", "逆袭", "古风", "系统", "后宫", "校园", "仙侠", "职场", "大男主", "御姐", "脑洞", "奇幻"];
+const SEARCH_CHANNELS = [
+  { key: "ai-duanju", label: "黄果短剧", category: "AI成人短剧" },
+  { key: "ai-manju", label: "黄果漫剧", category: "AI成人漫剧" },
+  { key: "ai-huanlian", label: "AI换脸", category: "AI换脸" },
+  { key: "ai-mogai", label: "AI魔改", category: "AI魔改" },
+  { key: "posts", label: "黄果吃瓜", category: "黄果吃瓜" },
+] as const;
+
+function postText(post: Post) {
+  const raw = post.content || post.desc || "";
+  return raw ? new DOMParser().parseFromString(raw, "text/html").body.textContent?.trim() || "" : "";
+}
 
 function readExpandedSize(): Size {
   try {
@@ -120,7 +134,10 @@ export default function MoyuMini() {
   const expandedRef = useRef(false);
   const sizeIntent = useRef(0);
   const sizeQueue = useRef<Promise<void>>(Promise.resolve());
+  // 每次真正启动都重新取默认推荐；只在本次运行期间保留小窗自己的播放状态。
   const [current, setCurrent] = useState<Current | null>(null);
+  // 用户在小窗里主动选过剧之后，小窗以自己的选择为准，不再被主界面同步覆盖。
+  const independent = useRef(false);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [src, setSrc] = useState("");
   const [time, setTime] = useState(0);
@@ -132,9 +149,14 @@ export default function MoyuMini() {
   const [showControls, setShowControls] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [submitted, setSubmitted] = useState("");
   const [results, setResults] = useState<VideoCard[]>([]);
+  const [postResults, setPostResults] = useState<Post[]>([]);
+  const [postPreview, setPostPreview] = useState<Post | null>(null);
+  const [resultCategories, setResultCategories] = useState<Record<number, string>>({});
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
+  const searchRequest = useRef(0);
   const [recommendOpen, setRecommendOpen] = useState(false);
   const [recommendTab, setRecommendTab] = useState<RecommendTab>("recommend");
   const [recommendItems, setRecommendItems] = useState<RecommendItem[]>([]);
@@ -171,6 +193,7 @@ export default function MoyuMini() {
     sizeQueue.current = sizeQueue.current.catch(() => {}).then(() => placeInitial(win));
     void sizeQueue.current.catch(() => {});
     const syncCurrent = () => {
+      if (independent.current) return;
       const next = readCurrent();
       setCurrent((prev) =>
         !prev || !next || (prev.id === next.id && prev.ep === next.ep) ? prev : next,
@@ -306,7 +329,7 @@ export default function MoyuMini() {
           setSrc(url);
         }
       } catch {
-        /* 已清空旧源，保持收起，不打断主界面 */
+        /* 播放地址失败时保留当前选择，等待下次重试 */
       }
     };
     void load();
@@ -354,6 +377,21 @@ export default function MoyuMini() {
         } else {
           hint = "当前剧集暂无题材信息";
         }
+      } else if (tab === "latest") {
+        // 纯按上架时间排序，不掺热度，专门用来看刚更新的。
+        const res = await api.feed(1, 30, "new");
+        if (request !== recommendRequest.current) return;
+        items = (res?.items || []).map((item) => ({
+          id: item.id,
+          title: item.title,
+          cover: item.cover,
+          tags: item.tags,
+          episode_count: item.episode_count,
+          is_finished: item.is_finished,
+          description: item.description,
+          score: item.score,
+        }));
+        hint = "刚更新的都在这";
       } else {
         const res = await api.rank(tab);
         if (request !== recommendRequest.current) return;
@@ -389,6 +427,7 @@ export default function MoyuMini() {
     if (!current || !detail) return;
     const next = detail.episodes.find((e) => e.ep_num === current.ep + delta);
     if (next) {
+      independent.current = true;
       videoIntent.current += 1;
       const value = { id: current.id, ep: next.ep_num };
       // 和主界面的当前剧集记录保持一致，避免轮询把集数切回去
@@ -529,20 +568,91 @@ export default function MoyuMini() {
     });
   };
 
-  const runSearch = async () => {
-    const q = query.trim();
+  const runSearch = async (keyword = query) => {
+    const q = keyword.trim();
     if (!q || searching) return;
+    const request = ++searchRequest.current;
+    setSubmitted(q);
     setSearching(true);
     setSearchError("");
+    setResults([]);
+    setPostResults([]);
+    setPostPreview(null);
+    setResultCategories({});
     try {
       const res = await api.search(q, 1, 20);
-      setResults(res?.items || []);
+      if (request !== searchRequest.current) return;
+      const items = res?.items || [];
+      setResults(items);
+      setResultCategories({});
+      // 搜索先出封面，再从详情补齐准确的短剧/漫剧分类，避免详情请求拖慢搜索。
+      void Promise.all(items.map(async (item) => {
+        try {
+          const data = await api.video(item.id);
+          const name = data?.tracking?.drama_type_name || data?.tracking_video?.video_type_name;
+          if (name && request === searchRequest.current) {
+            setResultCategories((prev) => ({ ...prev, [item.id]: name }));
+          }
+        } catch {
+          /* 分类仅作补充，单条失败不影响搜索结果 */
+        }
+      }));
     } catch (e) {
+      if (request !== searchRequest.current) return;
       setResults([]);
+      setResultCategories({});
       setSearchError((e as Error).message || "搜索失败");
     } finally {
-      setSearching(false);
+      if (request === searchRequest.current) setSearching(false);
     }
+  };
+
+  const resetSearch = () => {
+    searchRequest.current += 1;
+    setQuery("");
+    setSubmitted("");
+    setResults([]);
+    setPostResults([]);
+    setPostPreview(null);
+    setResultCategories({});
+    setSearchError("");
+  };
+
+  const runChannel = async (channel: typeof SEARCH_CHANNELS[number]) => {
+    if (searching) return;
+    const request = ++searchRequest.current;
+    setQuery("");
+    setSubmitted(channel.label);
+    setSearching(true);
+    setSearchError("");
+    setResults([]);
+    setPostResults([]);
+    setPostPreview(null);
+    setResultCategories({});
+    try {
+      if (channel.key === "posts") {
+        const res = await api.posts(1, 20);
+        if (request === searchRequest.current) setPostResults(res?.items || []);
+      } else {
+        const res = await api.category(channel.key, 1, 20);
+        if (request === searchRequest.current) {
+          const items = res?.items || [];
+          setResults(items);
+          setResultCategories(Object.fromEntries(items.map((item) => [item.id, channel.category])));
+        }
+      }
+    } catch (e) {
+      if (request === searchRequest.current) setSearchError((e as Error).message || "频道加载失败");
+    } finally {
+      if (request === searchRequest.current) setSearching(false);
+    }
+  };
+
+  const openPost = (post: Post) => {
+    setPostPreview(post);
+    void api.post(post.id).then((full) => {
+      setPostPreview((prev) => prev?.id === post.id ? { ...post, ...full } : prev);
+    }).catch(() => {});
   };
 
   const showNotice = (message: string) => {
@@ -555,6 +665,7 @@ export default function MoyuMini() {
   };
 
   const selectVideo = (id: number) => {
+    independent.current = true;
     videoIntent.current += 1;
     const next = { id, ep: 1 };
     // 同步写回主界面使用的当前剧集，避免 1 秒轮询又切回旧剧
@@ -562,6 +673,7 @@ export default function MoyuMini() {
     setSearchOpen(false);
     setRecommendOpen(false);
     setLuckyItem(null);
+    setPostPreview(null);
     holdOpen.current = false;
     panelOpen.current = false;
     setTime(0);
@@ -963,23 +1075,85 @@ export default function MoyuMini() {
                 <button type="submit" aria-label="搜索">{searching ? "…" : "搜"}</button>
                 <button type="button" aria-label="关闭搜索" onClick={closeSearch}>✕</button>
               </form>
+              {submitted && !searching && !postPreview && (
+                <div className="moyu-search-context">
+                  <span>{submitted}</span>
+                  <button type="button" onClick={resetSearch}>返回分类</button>
+                </div>
+              )}
               <div className="moyu-search-list">
-                {searchError ? (
+                {postPreview ? (
+                  <div className="moyu-post-preview">
+                    <button type="button" className="moyu-post-back" onClick={() => setPostPreview(null)}>← 返回吃瓜</button>
+                    <img src={cover(postPreview.cover)} alt="" draggable={false} />
+                    <strong>{postPreview.title}</strong>
+                    <small>{postPreview.author?.name || "黄果吃瓜"}</small>
+                    <p>{postText(postPreview) || "正文加载中…"}</p>
+                    {postPreview.video_id && (
+                      <button type="button" className="moyu-post-play" onClick={() => selectVideo(postPreview.video_id!)}>
+                        播放关联剧集
+                      </button>
+                    )}
+                  </div>
+                ) : searchError ? (
                   <div className="moyu-search-empty">{searchError}</div>
                 ) : searching ? (
-                  <div className="moyu-search-empty">搜索中…</div>
+                  <div className="moyu-search-empty">加载中…</div>
+                ) : postResults.length ? (
+                  <div className="moyu-search-grid">
+                    {postResults.map((post) => (
+                      <button key={post.id} type="button" className="moyu-result" onClick={() => openPost(post)}>
+                        <span className="moyu-result-cover">
+                          <img src={cover(post.cover)} alt="" loading="lazy" draggable={false} />
+                          <i>黄果吃瓜</i>
+                        </span>
+                        <span className="moyu-result-title">{post.title}</span>
+                        <span className="moyu-result-meta">图文吃瓜 · 点击查看</span>
+                        <span className="moyu-result-tags">{post.tags?.slice(0, 2).join(" · ") || "新鲜热瓜"}</span>
+                      </button>
+                    ))}
+                  </div>
                 ) : results.length ? (
-                  results.map((item) => (
-                    <button key={item.id} type="button" className="moyu-result" onClick={() => chooseVideo(item)}>
-                      <span className="moyu-result-title">{item.title}</span>
-                      <span className="moyu-result-meta">
-                        {item.episode_count ? `${item.episode_count} 集` : ""}
-                        {item.tags?.length ? ` · ${item.tags.slice(0, 2).join(" / ")}` : ""}
-                      </span>
-                    </button>
-                  ))
+                  <div className="moyu-search-grid">
+                    {results.map((item) => (
+                      <button key={item.id} type="button" className="moyu-result" onClick={() => chooseVideo(item)}>
+                        <span className="moyu-result-cover">
+                          <img src={cover(item.cover)} alt="" loading="lazy" draggable={false} />
+                          {resultCategories[item.id] && <i>{resultCategories[item.id]}</i>}
+                        </span>
+                        <span className="moyu-result-title">{item.title}</span>
+                        <span className="moyu-result-meta">
+                          {item.score ? `${item.score} 分 · ` : ""}{item.episode_count || item.total_episodes || 0} 集
+                        </span>
+                        <span className="moyu-result-tags">{item.tags?.slice(0, 2).join(" · ") || "为你推荐"}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : submitted ? (
+                  <div className="moyu-search-empty">没有找到相关内容，换个关键词或分类试试</div>
                 ) : (
-                  <div className="moyu-search-empty">输入关键词后搜索</div>
+                  <>
+                    <div className="moyu-search-discover">
+                      <span>热门题材</span>
+                      <div>
+                        {SEARCH_TAGS.map((tag) => (
+                          <button key={tag} type="button" onClick={() => { setQuery(tag); void runSearch(tag); }}>
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="moyu-search-discover">
+                      <span>频道分类</span>
+                      <div>
+                        {SEARCH_CHANNELS.map((channel) => (
+                          <button key={channel.key} type="button" onClick={() => void runChannel(channel)}>
+                            {channel.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
                 )}
               </div>
             </div>

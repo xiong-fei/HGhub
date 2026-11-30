@@ -144,15 +144,38 @@ html.moyu-root body { color: #fff; }
   width: 28px; height: 28px; border: 0; border-radius: 7px;
   background: rgba(96,205,255,.25); color: #fff; font-size: 11px; cursor: pointer;
 }
-.moyu-search-list { flex: 1; min-height: 0; overflow-y: auto; margin-top: 6px; }
-.moyu-result {
-  display: flex; flex-direction: column; width: 100%; padding: 7px 6px;
-  border: 0; border-bottom: 1px solid rgba(255,255,255,.08);
-  background: transparent; color: #fff; text-align: left; cursor: pointer;
+.moyu-search-context { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; flex: 0 0 auto; }
+.moyu-search-context span { overflow: hidden; color: rgba(255,255,255,.62); font-size: 9px; white-space: nowrap; text-overflow: ellipsis; }
+.moyu-search-context button { padding: 2px 0; border: 0; background: transparent; color: #9cddff; font-size: 9px; cursor: pointer; }
+.moyu-search-list { flex: 1; min-height: 0; overflow-y: auto; margin-top: 6px; overscroll-behavior: contain; }
+.moyu-search-discover { padding: 4px 2px; }
+.moyu-search-discover + .moyu-search-discover { margin-top: 10px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.08); }
+.moyu-search-discover > span { display: block; margin-bottom: 8px; color: rgba(255,255,255,.58); font-size: 10px; }
+.moyu-search-discover > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.moyu-search-discover button {
+  padding: 5px 9px; border: 1px solid rgba(255,255,255,.09); border-radius: 6px;
+  background: rgba(255,255,255,.07); color: rgba(255,255,255,.82); font-size: 10px; cursor: pointer;
 }
-.moyu-result-title { font-size: 11px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.moyu-result-meta { margin-top: 2px; font-size: 9px; color: rgba(255,255,255,.55); }
+.moyu-search-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 0 1px 6px; }
+.moyu-result { min-width: 0; padding: 0; border: 0; background: transparent; color: #fff; text-align: left; cursor: pointer; overflow: hidden; }
+.moyu-result-cover { position: relative; display: block; width: 100%; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 7px; background: #20242b; }
+.moyu-result-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.moyu-result-cover i {
+  position: absolute; left: 4px; top: 4px; max-width: calc(100% - 8px); padding: 2px 4px;
+  overflow: hidden; border-radius: 4px; background: rgba(0,0,0,.72); color: #9cddff;
+  font-size: 8px; font-style: normal; white-space: nowrap; text-overflow: ellipsis;
+}
+.moyu-result-title { display: block; margin-top: 4px; font-size: 10px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.moyu-result-meta, .moyu-result-tags { display: block; margin-top: 1px; overflow: hidden; color: rgba(255,255,255,.52); font-size: 8px; line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; }
 .moyu-search-empty { padding: 18px 6px; font-size: 11px; color: rgba(255,255,255,.55); text-align: center; }
+.moyu-post-preview { padding: 0 2px 8px; }
+.moyu-post-preview button { border: 0; border-radius: 6px; background: rgba(255,255,255,.08); color: #9cddff; font-size: 10px; cursor: pointer; }
+.moyu-post-back { margin-bottom: 7px; padding: 5px 8px; }
+.moyu-post-preview > img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 7px; background: #20242b; }
+.moyu-post-preview > strong { display: block; margin-top: 8px; font-size: 12px; line-height: 1.5; }
+.moyu-post-preview > small { display: block; margin-top: 3px; color: rgba(255,255,255,.45); font-size: 9px; }
+.moyu-post-preview > p { margin: 8px 0; color: rgba(255,255,255,.72); font-size: 10px; line-height: 1.65; white-space: pre-wrap; }
+.moyu-post-play { width: 100%; padding: 7px; }
 .moyu-recommend {
   position: absolute; inset: 0 0 30px; z-index: 10;
   display: flex; flex-direction: column; min-height: 0;

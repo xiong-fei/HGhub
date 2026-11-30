@@ -110,7 +110,8 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const playUrl = playUrls[playKey] || "";
   /* 给独立迷你窗同步当前剧集，切集时迷你窗会重新取流 */
   useEffect(() => {
-    if (active && curId) {
+    // 主界面在后台自动连播时不能抢走迷你窗的剧。
+    if (active && curId && document.hasFocus()) {
       localStorage.setItem("hghub_moyu_current", JSON.stringify({ id: curId, ep: curEp }));
     }
   }, [active, curId, curEp]);
