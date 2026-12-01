@@ -146,6 +146,7 @@ export default function MoyuMini() {
   const [muted, setMuted] = useState(true);
   const [volume, setVolume] = useState(0.8);
   const [showVolume, setShowVolume] = useState(false);
+  const [showAlpha, setShowAlpha] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -157,6 +158,12 @@ export default function MoyuMini() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const searchRequest = useRef(0);
+  // 频道翻页：记住当前频道与已加载页，滚到底继续取下一页。
+  const [channel, setChannel] = useState<typeof SEARCH_CHANNELS[number] | null>(null);
+  const [channelPage, setChannelPage] = useState(1);
+  const [channelPages, setChannelPages] = useState(1);
+  const [channelTotal, setChannelTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [recommendOpen, setRecommendOpen] = useState(false);
   const [recommendTab, setRecommendTab] = useState<RecommendTab>("recommend");
   const [recommendItems, setRecommendItems] = useState<RecommendItem[]>([]);
@@ -575,6 +582,7 @@ export default function MoyuMini() {
     setSubmitted(q);
     setSearching(true);
     setSearchError("");
+    setChannel(null);
     setResults([]);
     setPostResults([]);
     setPostPreview(null);
@@ -611,6 +619,7 @@ export default function MoyuMini() {
     searchRequest.current += 1;
     setQuery("");
     setSubmitted("");
+    setChannel(null);
     setResults([]);
     setPostResults([]);
     setPostPreview(null);
@@ -625,6 +634,9 @@ export default function MoyuMini() {
     setSubmitted(channel.label);
     setSearching(true);
     setSearchError("");
+    setChannel(channel);
+    setChannelPage(1);
+    setChannelPages(1);
     setResults([]);
     setPostResults([]);
     setPostPreview(null);
@@ -632,19 +644,54 @@ export default function MoyuMini() {
     try {
       if (channel.key === "posts") {
         const res = await api.posts(1, 20);
-        if (request === searchRequest.current) setPostResults(res?.items || []);
+        if (request === searchRequest.current) {
+          setPostResults(res?.items || []);
+          setChannelPages(res?.pagination?.pages ?? 1);
+          setChannelTotal(res?.pagination?.total ?? 0);
+        }
       } else {
         const res = await api.category(channel.key, 1, 20);
         if (request === searchRequest.current) {
           const items = res?.items || [];
           setResults(items);
           setResultCategories(Object.fromEntries(items.map((item) => [item.id, channel.category])));
+          setChannelPages(res?.pagination?.pages ?? 1);
+          setChannelTotal(res?.pagination?.total ?? 0);
         }
       }
     } catch (e) {
       if (request === searchRequest.current) setSearchError((e as Error).message || "频道加载失败");
     } finally {
       if (request === searchRequest.current) setSearching(false);
+    }
+  };
+
+  const loadMoreChannel = async () => {
+    if (!channel || loadingMore || searching || channelPage >= channelPages) return;
+    const request = searchRequest.current;
+    const next = channelPage + 1;
+    setLoadingMore(true);
+    try {
+      if (channel.key === "posts") {
+        const res = await api.posts(next, 20);
+        if (request !== searchRequest.current) return;
+        const items = res?.items || [];
+        setPostResults((prev) => [...prev, ...items.filter((item) => !prev.some((p) => p.id === item.id))]);
+        setChannelPage(next);
+        setChannelPages(res?.pagination?.pages ?? next);
+      } else {
+        const res = await api.category(channel.key, next, 20);
+        if (request !== searchRequest.current) return;
+        const items = res?.items || [];
+        setResults((prev) => [...prev, ...items.filter((item) => !prev.some((p) => p.id === item.id))]);
+        setResultCategories((prev) => ({ ...prev, ...Object.fromEntries(items.map((item) => [item.id, channel.category])) }));
+        setChannelPage(next);
+        setChannelPages(res?.pagination?.pages ?? next);
+      }
+    } catch {
+      /* 翻页失败保留已加载内容，用户可再次滚动重试 */
+    } finally {
+      if (request === searchRequest.current) setLoadingMore(false);
     }
   };
 
@@ -896,14 +943,17 @@ export default function MoyuMini() {
         const nearTopRight = e.clientX >= rect.right - 64 && e.clientY <= rect.top + 64;
         const nearResize = nearBottomRight || nearTopRight;
         holdOpen.current = nearResize;
-        setShowControls(e.clientY - rect.top >= rect.height - 52 || searchOpen || recommendOpen || showVolume);
+        setShowControls(e.clientY - rect.top >= rect.height - 52 || searchOpen || recommendOpen || showVolume || showAlpha);
         if (nearResize && hideTimer.current) window.clearTimeout(hideTimer.current);
       }}
       onWheel={(e) => {
         // 搜索列表和输入框保留原生滚轮行为，避免滚动结果时连带改变透明度。
         if ((e.target as Element).closest("input, textarea, .moyu-search-list")) return;
         e.preventDefault();
-        const next = Math.max(0.15, Math.min(1, alpha - e.deltaY * 0.001));
+        // 一格滚轮约 2%；按住 Shift 再细到 0.5%，方便挑到顺眼的透明度。
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+        const step = e.shiftKey ? 0.00005 : 0.0002;
+        const next = Math.round(Math.max(0.15, Math.min(1, alpha - e.deltaY * unit * step)) * 1000) / 1000;
         setAlpha(next);
         localStorage.setItem("hghub_moyu_alpha", String(next));
       }}
@@ -1077,11 +1127,18 @@ export default function MoyuMini() {
               </form>
               {submitted && !searching && !postPreview && (
                 <div className="moyu-search-context">
-                  <span>{submitted}</span>
+                  <span>{submitted}{channel && channelTotal ? ` · 共 ${channelTotal} 部` : ""}</span>
                   <button type="button" onClick={resetSearch}>返回分类</button>
                 </div>
               )}
-              <div className="moyu-search-list">
+              <div
+                className="moyu-search-list"
+                onScroll={(e) => {
+                  if (!channel || channelPage >= channelPages) return;
+                  const el = e.currentTarget;
+                  if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) void loadMoreChannel();
+                }}
+              >
                 {postPreview ? (
                   <div className="moyu-post-preview">
                     <button type="button" className="moyu-post-back" onClick={() => setPostPreview(null)}>← 返回吃瓜</button>
@@ -1100,35 +1157,53 @@ export default function MoyuMini() {
                 ) : searching ? (
                   <div className="moyu-search-empty">加载中…</div>
                 ) : postResults.length ? (
-                  <div className="moyu-search-grid">
-                    {postResults.map((post) => (
-                      <button key={post.id} type="button" className="moyu-result" onClick={() => openPost(post)}>
-                        <span className="moyu-result-cover">
-                          <img src={cover(post.cover)} alt="" loading="lazy" draggable={false} />
-                          <i>黄果吃瓜</i>
-                        </span>
-                        <span className="moyu-result-title">{post.title}</span>
-                        <span className="moyu-result-meta">图文吃瓜 · 点击查看</span>
-                        <span className="moyu-result-tags">{post.tags?.slice(0, 2).join(" · ") || "新鲜热瓜"}</span>
+                  <>
+                    <div className="moyu-search-grid">
+                      {postResults.map((post) => (
+                        <button key={post.id} type="button" className="moyu-result" onClick={() => openPost(post)}>
+                          <span className="moyu-result-cover">
+                            <img src={cover(post.cover)} alt="" loading="lazy" draggable={false} />
+                            <i>黄果吃瓜</i>
+                          </span>
+                          <span className="moyu-result-title">{post.title}</span>
+                          <span className="moyu-result-meta">图文吃瓜 · 点击查看</span>
+                          <span className="moyu-result-tags">{post.tags?.slice(0, 2).join(" · ") || "新鲜热瓜"}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {channel && channelPage < channelPages ? (
+                      <button type="button" className="moyu-load-more" disabled={loadingMore} onClick={() => void loadMoreChannel()}>
+                        {loadingMore ? "加载中…" : "加载更多"}
                       </button>
-                    ))}
-                  </div>
+                    ) : (
+                      <div className="moyu-load-end">已经到底了</div>
+                    )}
+                  </>
                 ) : results.length ? (
-                  <div className="moyu-search-grid">
-                    {results.map((item) => (
-                      <button key={item.id} type="button" className="moyu-result" onClick={() => chooseVideo(item)}>
-                        <span className="moyu-result-cover">
-                          <img src={cover(item.cover)} alt="" loading="lazy" draggable={false} />
-                          {resultCategories[item.id] && <i>{resultCategories[item.id]}</i>}
-                        </span>
-                        <span className="moyu-result-title">{item.title}</span>
-                        <span className="moyu-result-meta">
-                          {item.score ? `${item.score} 分 · ` : ""}{item.episode_count || item.total_episodes || 0} 集
-                        </span>
-                        <span className="moyu-result-tags">{item.tags?.slice(0, 2).join(" · ") || "为你推荐"}</span>
+                  <>
+                    <div className="moyu-search-grid">
+                      {results.map((item) => (
+                        <button key={item.id} type="button" className="moyu-result" onClick={() => chooseVideo(item)}>
+                          <span className="moyu-result-cover">
+                            <img src={cover(item.cover)} alt="" loading="lazy" draggable={false} />
+                            {resultCategories[item.id] && <i>{resultCategories[item.id]}</i>}
+                          </span>
+                          <span className="moyu-result-title">{item.title}</span>
+                          <span className="moyu-result-meta">
+                            {item.score ? `${item.score} 分 · ` : ""}{item.episode_count || item.total_episodes || 0} 集
+                          </span>
+                          <span className="moyu-result-tags">{item.tags?.slice(0, 2).join(" · ") || "为你推荐"}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {channel && channelPage < channelPages ? (
+                      <button type="button" className="moyu-load-more" disabled={loadingMore} onClick={() => void loadMoreChannel()}>
+                        {loadingMore ? "加载中…" : "加载更多"}
                       </button>
-                    ))}
-                  </div>
+                    ) : channel ? (
+                      <div className="moyu-load-end">已经到底了</div>
+                    ) : null}
+                  </>
                 ) : submitted ? (
                   <div className="moyu-search-empty">没有找到相关内容，换个关键词或分类试试</div>
                 ) : (
@@ -1214,9 +1289,17 @@ export default function MoyuMini() {
             <button
               type="button"
               aria-label={muted ? "取消静音" : "静音"}
-              onClick={() => setShowVolume((v) => !v)}
+              onClick={() => { setShowVolume((v) => !v); setShowAlpha(false); }}
             >
               {muted || volume === 0 ? "🔇" : "🔊"}
+            </button>
+            <button
+              type="button"
+              aria-label="透明度"
+              title="透明度（滚轮也可调，Shift 更细）"
+              onClick={() => { setShowAlpha((v) => !v); setShowVolume(false); }}
+            >
+              ◐
             </button>
             <button type="button" aria-label="搜索其他剧" title="搜索其他剧" onClick={toggleSearch}>
               <ISearch size={14} />
@@ -1253,6 +1336,25 @@ export default function MoyuMini() {
                   video.current?.mute(next === 0);
                 }}
               />
+            </div>
+          )}
+          {showAlpha && (
+            <div className="moyu-alpha-pop">
+              <span>透明</span>
+              <input
+                type="range"
+                aria-label="透明度"
+                min={0.15}
+                max={1}
+                step={0.01}
+                value={alpha}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setAlpha(next);
+                  localStorage.setItem("hghub_moyu_alpha", String(next));
+                }}
+              />
+              <b>{Math.round(alpha * 100)}%</b>
             </div>
           )}
           <div
