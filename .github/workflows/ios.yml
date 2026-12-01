@@ -1,0 +1,62 @@
+name: iOS Unsigned Build
+
+# 手动触发，或推送 ios-v* tag。产物是未签名 IPA，需自行签名后安装。
+on:
+  workflow_dispatch:
+  push:
+    tags: ["ios-v*"]
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: "true"
+
+jobs:
+  ios:
+    name: iOS (unsigned ipa)
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ios
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: 生成 iOS 工程
+        run: pnpm tauri ios init --ci
+
+      - name: 构建未签名 IPA
+        run: |
+          V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          bash scripts/build-ios-unsigned.sh "$V"
+
+      - name: 收集产物
+        run: |
+          ls -lh artifacts
+          unzip -l artifacts/*.ipa | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: artifacts/*.ipa
+          if-no-files-found: error
