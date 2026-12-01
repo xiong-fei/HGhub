@@ -8,10 +8,11 @@ on:
 
 env:
   CI: "true"
+  APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
 
 jobs:
   ios:
-    name: iOS (unsigned ipa)
+    name: iOS Build (IPA)
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -27,32 +28,53 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ios
-
-      - name: 安装 xcodegen
-        run: brew install xcodegen
+          key: ios-build
 
       - run: pnpm install --frozen-lockfile
 
-      - name: 生成 iOS 工程
-        run: pnpm tauri ios init --ci
+      - name: 初始化 iOS Xcode 工程
+        run: |
+          pnpm tauri ios init --ci || pnpm tauri ios init
+          # 支持横竖屏切换 + ATS 放行
+          for plist in $(find src-tauri/gen/apple -name "Info.plist" 2>/dev/null); do
+            for key in "UISupportedInterfaceOrientations" "UISupportedInterfaceOrientations~iphone" "UISupportedInterfaceOrientations~ipad"; do
+              /usr/libexec/PlistBuddy -c "Delete :${key}" "$plist" 2>/dev/null || true
+              /usr/libexec/PlistBuddy -c "Add :${key} array" "$plist"
+              /usr/libexec/PlistBuddy -c "Add :${key}:0 string UIInterfaceOrientationPortrait" "$plist"
+              /usr/libexec/PlistBuddy -c "Add :${key}:1 string UIInterfaceOrientationLandscapeLeft" "$plist"
+              /usr/libexec/PlistBuddy -c "Add :${key}:2 string UIInterfaceOrientationLandscapeRight" "$plist"
+            done
+            /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$plist"
+          done
 
-      - name: 构建未签名 IPA
+      - name: 构建 iOS 应用与打包 IPA
+        shell: bash
         run: |
           V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          bash scripts/build-ios-unsigned.sh "$V"
+          mkdir -p artifacts
 
-      - name: 收集产物
-        run: |
+          pnpm build
+          echo "=== Tauri iOS 构建（--no-sign，激活 custom-protocol） ==="
+          pnpm tauri ios build --no-sign --ci --features custom-protocol
+
+          IPA_PATH=$(find src-tauri/gen/apple -name "*.ipa" 2>/dev/null | head -n 1 || true)
+          if [ -z "$IPA_PATH" ] || [ ! -f "$IPA_PATH" ]; then
+            echo "::error::未生成 IPA"
+            find src-tauri/gen/apple -maxdepth 4 -type d | head -50
+            exit 1
+          fi
+          cp "$IPA_PATH" "artifacts/HGhub_${V}_ios.ipa"
           ls -lh artifacts
           unzip -l artifacts/*.ipa | head -20
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-ipa
-          path: artifacts/*.ipa
+          name: HGhub-iOS-IPA
+          path: artifacts/*
           if-no-files-found: error
