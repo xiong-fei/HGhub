@@ -57,19 +57,8 @@ jobs:
         shell: bash
         run: |
           V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          mkdir -p artifacts
-
           pnpm build
-          echo "=== Tauri iOS 构建（--no-sign，激活 custom-protocol） ==="
-          pnpm tauri ios build --no-sign --ci --features custom-protocol
-
-          IPA_PATH=$(find src-tauri/gen/apple -name "*.ipa" 2>/dev/null | head -n 1 || true)
-          if [ -z "$IPA_PATH" ] || [ ! -f "$IPA_PATH" ]; then
-            echo "::error::未生成 IPA"
-            find src-tauri/gen/apple -maxdepth 4 -type d | head -50
-            exit 1
-          fi
-          cp "$IPA_PATH" "artifacts/HGhub_${V}_ios.ipa"
+          bash scripts/build-ios-unsigned.sh "$V"
           ls -lh artifacts
           unzip -l artifacts/*.ipa | head -20
 
