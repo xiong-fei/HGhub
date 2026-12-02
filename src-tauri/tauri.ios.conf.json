@@ -3,6 +3,18 @@
   "build": {
     "devUrl": null
   },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "HGhub",
+        "url": "index.html",
+        "decorations": false,
+        "resizable": true,
+        "center": true
+      }
+    ]
+  },
   "bundle": {
     "iOS": {
       "minimumSystemVersion": "15.0"
